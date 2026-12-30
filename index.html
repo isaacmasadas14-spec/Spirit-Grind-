@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Spirit Grind VR</title>
+<style>body{margin:0;overflow:hidden}</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+import {VRButton} from 'three/addons/webxr/VRButton.js';
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+document.body.append(renderer.domElement, VRButton.createButton(renderer));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87b8ff);
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 200);
+camera.position.y = 1.6;
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig, new THREE.HemisphereLight(0xffffff, 0x446644, 2));
+const ground = new THREE.Mesh(new THREE.CircleGeometry(20,48), new THREE.MeshLambertMaterial({color:0x4a9d52}));
+ground.rotation.x = -Math.PI/2;
+scene.add(ground, new THREE.GridHelper(40,40,0x2f6b36,0x2f6b36));
+addEventListener('resize', ()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+
+// ---- Characters and rarities ----
+const RARITIES = [ // name, chance weight, power multiplier, color
+  ['Common',40,1,'#cccccc'],['Uncommon',25,1.2,'#55dd55'],['Rare',15,1.5,'#4499ff'],
+  ['Epic',10,2,'#bb55ff'],['Legendary',6,2.7,'#ffaa22'],['Mythic',3,3.5,'#ff4466'],['Divine',1,5,'#ffffaa']];
+const STYLES = {
+  brawler:{color:0xff8833, reach:0.45, dmg:1,   blast:1.6},
+  stretch:{color:0xdd3344, reach:0.85, dmg:0.9, blast:1},
+  sword:  {color:0x3355cc, reach:0.45, dmg:1.4, blast:1}};
+const NAMES = ['Ren','Hikari','Daigo','Mira','Jin','Yuki','Toma','Asha'];
+
+let save = {level:1,xp:0,points:0,power:0,health:0,speed:0,heroes:[],current:-1,kills:0};
+try{ save = {...save, ...JSON.parse(localStorage.getItem('spiritGrind'))}; }catch(e){}
+const persist = ()=>{ try{localStorage.setItem('spiritGrind',JSON.stringify(save));}catch(e){} };
+const hero = ()=>save.heroes[save.current];
+const style = ()=>STYLES[hero()?.style || 'brawler'];
+const mult = ()=>RARITIES[hero()?.rarity || 0][2];
+const maxHp = ()=>100 + save.health*20;
+const damage = ()=>(10 + save.power*3) * mult() * style().dmg;
+let hp = maxHp(), message = 'Pick a starter';
+
+// ---- Text panels ----
+function panel(w,h){
+  const c = document.createElement('canvas'); c.width = w*256; c.height = h*256;
+  const tex = new THREE.CanvasTexture(c);
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial({map:tex,transparent:true,depthTest:false}));
+  mesh.renderOrder = 10;
+  mesh.write = (lines,color='#ffffff')=>{
+    const g = c.getContext('2d');
+    g.clearRect(0,0,c.width,c.height);
+    g.fillStyle = 'rgba(10,10,30,0.8)'; g.fillRect(0,0,c.width,c.height);
+    g.fillStyle = color; g.font = 'bold 34px sans-serif'; g.textAlign = 'center';
+    lines.forEach((t,i)=>g.fillText(t, c.width/2, 45+i*42));
+    tex.needsUpdate = true;
+  };
+  rig.add(mesh); return mesh;
+}
+const hud = panel(3,0.75); hud.position.set(0,3,-4);
+function button(x,y,label,action){
+  const b = panel(1,0.25); b.position.set(x,y,-3); b.write([label]); b.action = action; return b;
+}
+const starters = [['Kai: ki brawler','brawler'],['Rubi: stretch fighter','stretch'],['Sora: spirit sword','sword']];
+const starterButtons = starters.map(([label,s],i)=>button((i-1)*1.1, 1.8, label, ()=>{
+  save.heroes.push({name:label.split(':')[0], style:s, rarity:0});
+  save.current = save.heroes.length-1; message = 'Punch monsters. Trigger or click to blast.'; refresh(); }));
+const statButtons = ['power','health','speed'].map((s,i)=>button((i-1)*1.1, 2.4, '+1 '+s, ()=>{
+  if(save.points<1) return; save.points--; save[s]++; if(s==='health') hp += 20; refresh(); }));
+const switchButton = button(2, 3, 'Switch hero', ()=>{ save.current=(save.current+1)%save.heroes.length; refresh(); });
+
+function refresh(){
+  starterButtons.forEach(b=>b.visible = !hero());
+  statButtons.forEach(b=>b.visible = !!hero() && save.points>0);
+  switchButton.visible = save.heroes.length>1;
+  const h = hero(), r = RARITIES[h?.rarity || 0];
+  hud.write([h ? `${h.name} (${r[0]})  Lv ${save.level}` : 'SPIRIT GRIND',
+    `HP ${Math.ceil(hp)}/${maxHp()}   XP ${save.xp}/${save.level*30}   Points ${save.points}`,
+    `Power ${save.power}  Health ${save.health}  Speed ${save.speed}`, message], r[3]);
+  hands.forEach(c=>{ c.userData.fist.material.color.set(style().color);
+    c.userData.blade.visible = h?.style==='sword'; });
+  persist();
+}
+
+// ---- Hands ----
+const hands = [0,1].map(i=>{
+  const c = renderer.xr.getController(i);
+  const fist = new THREE.Mesh(new THREE.SphereGeometry(0.07), new THREE.MeshLambertMaterial());
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.03,0.03,0.8), new THREE.MeshBasicMaterial({color:0x99ddff}));
+  blade.position.z = -0.45;
+  c.add(fist, blade); rig.add(c);
+  c.userData = {fist, blade, last:new THREE.Vector3(), speed:0};
+  c.addEventListener('connected', e=>c.userData.source = e.data);
+  c.addEventListener('selectstart', ()=>{
+    const origin = c.getWorldPosition(new THREE.Vector3());
+    const dir = new THREE.Vector3(0,0,-1).applyQuaternion(c.getWorldQuaternion(new THREE.Quaternion()));
+    shoot(origin, dir);
+  });
+  return c;
+});
+
+// ---- Attacks ----
+const ray = new THREE.Raycaster();
+const blasts = [], monsters = [];
+let cooldown = 0;
+function shoot(origin, dir){
+  ray.set(origin, dir);
+  const buttons = [...starterButtons, ...statButtons, switchButton].filter(b=>b.visible);
+  const hit = ray.intersectObjects(buttons)[0];
+  if(hit) return hit.object.action();
+  if(!hero() || cooldown>0) return;
+  cooldown = 0.6;
+  const m = new THREE.Mesh(new THREE.SphereGeometry(0.15), new THREE.MeshBasicMaterial({color:0x66ffff}));
+  m.position.copy(origin); scene.add(m);
+  blasts.push({mesh:m, vel:dir.clone().multiplyScalar(14), life:2});
+}
+addEventListener('pointerdown', e=>{
+  if(renderer.xr.isPresenting) return;
+  ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1, -e.clientY/innerHeight*2+1), camera);
+  shoot(ray.ray.origin.clone(), ray.ray.direction.clone());
+});
+const keys = {};
+addEventListener('keydown', e=>keys[e.code]=true);
+addEventListener('keyup', e=>keys[e.code]=false);
+
+// ---- Monsters ----
+function spawn(boss){
+  const size = boss ? 1 : 0.4;
+  const m = new THREE.Mesh(new THREE.IcosahedronGeometry(size,0),
+    new THREE.MeshLambertMaterial({color: boss?0x8800aa:0x553366, flatShading:true}));
+  for(const x of [-0.35,0.35]){
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(size*0.15), new THREE.MeshBasicMaterial({color:0xff2222}));
+    eye.position.set(x*size, size*0.2, size*0.85); m.add(eye);
+  }
+  const a = Math.random()*Math.PI*2;
+  m.position.set(rig.position.x+Math.cos(a)*10, boss?1.2:1, rig.position.z+Math.sin(a)*10);
+  const life = (20 + save.level*5) * (boss?8:1);
+  m.userData = {boss, size, hp:life, hit:0, bite:0};
+  scene.add(m); monsters.push(m);
+}
+function remove(list, i, obj){ scene.remove(obj); list.splice(i,1); }
+function hurt(m, amount){
+  m.userData.hp -= amount; m.userData.hit = 0.35;
+  if(m.userData.hp>0) return;
+  const boss = m.userData.boss;
+  remove(monsters, monsters.indexOf(m), m);
+  save.kills++; save.xp += boss?100:10;
+  while(save.xp >= save.level*30){ save.xp -= save.level*30; save.level++; save.points++; hp = maxHp(); message='Level up!'; }
+  if(boss) drop();
+  if(save.kills%10===0) { spawn(true); message='A boss appears!'; }
+  refresh();
+}
+function drop(){
+  let roll = Math.random()*100, rarity = 0;
+  while(roll > RARITIES[rarity][1]){ roll -= RARITIES[rarity][1]; rarity++; }
+  const styles = Object.keys(STYLES);
+  const h = {name:NAMES[Math.random()*NAMES.length|0], style:styles[Math.random()*styles.length|0], rarity};
+  save.heroes.push(h);
+  message = `New hero: ${h.name} (${RARITIES[rarity][0]})`;
+}
+
+// ---- Game loop ----
+const clock = new THREE.Clock();
+let spawnTimer = 0;
+refresh();
+renderer.setAnimationLoop(()=>{
+  const dt = Math.min(clock.getDelta(), 0.05);
+  cooldown -= dt;
+  const head = camera.getWorldPosition(new THREE.Vector3());
+
+  // movement: left stick in VR, WASD on desktop
+  let x = (keys.KeyD?1:0)-(keys.KeyA?1:0), z = (keys.KeyS?1:0)-(keys.KeyW?1:0);
+  for(const c of hands){
+    const s = c.userData.source;
+    if(s?.handedness==='left' && s.gamepad){
+      const [ax=0, ay=0] = [s.gamepad.axes[2], s.gamepad.axes[3]];
+      if(Math.hypot(ax,ay)>0.15){ x=ax; z=ay; }
+    }
+  }
+  const fwd = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  const right = new THREE.Vector3(-fwd.z,0,fwd.x);
+  rig.position.addScaledVector(fwd, -z*dt*(2.5+save.speed*0.3)).addScaledVector(right, x*dt*(2.5+save.speed*0.3));
+  if(rig.position.length()>18) rig.position.setLength(18);
+
+  // punches and sword swings (must be moving fast)
+  if(renderer.xr.isPresenting) for(const c of hands){
+    const speed = c.position.distanceTo(c.userData.last)/dt;
+    c.userData.last.copy(c.position);
+    const points = [c.getWorldPosition(new THREE.Vector3())];
+    if(c.userData.blade.visible) points.push(c.localToWorld(new THREE.Vector3(0,0,-0.45)), c.localToWorld(new THREE.Vector3(0,0,-0.85)));
+    if(hero() && speed>1.2) for(const m of [...monsters])
+      if(m.userData.hit<=0 && points.some(p=>p.distanceTo(m.position) < m.userData.size+style().reach*0.5)) hurt(m, damage());
+  }
+
+  spawnTimer -= dt;
+  if(hero() && spawnTimer<=0 && monsters.length<5){ spawn(false); spawnTimer = 2; }
+
+  const body = head.clone().setY(1);
+  for(const m of [...monsters]){
+    const u = m.userData; u.hit -= dt; u.bite -= dt;
+    const to = body.clone().sub(m.position).setY(0), dist = to.length();
+    m.lookAt(head.x, m.position.y, head.z);
+    if(dist > u.size+0.3) m.position.addScaledVector(to.normalize(), dt*(u.boss?0.8:1.2));
+    else if(u.bite<=0){
+      u.bite = 1.2; hp -= u.boss?20:8;
+      if(hp<=0){ monsters.forEach(o=>scene.remove(o)); monsters.length=0; hp=maxHp(); message='You were defeated. Try again!'; refresh(); break; }
+      refresh();
+    }
+    m.scale.setScalar(u.hit>0.25 ? 1.2 : 1);
+  }
+
+  for(let i=blasts.length-1;i>=0;i--){
+    const b = blasts[i]; b.life -= dt;
+    b.mesh.position.addScaledVector(b.vel, dt);
+    const target = monsters.find(m=>m.position.distanceTo(b.mesh.position) < m.userData.size+0.2);
+    if(target) hurt(target, damage()*style().blast);
+    if(target || b.life<=0) remove(blasts, i, b.mesh);
+  }
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
